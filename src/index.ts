@@ -1,16 +1,14 @@
 #!/usr/bin/env node
 import { readdirSync } from "node:fs";
-import getArgs from "./parsers/parse.argv.js";
+import getArgs, { type Argv } from "./parsers/parse.argv.js";
 import loadConfig, { configPath } from "./parsers/parse.config.js";
 import buildPlan from "./parsers/parse.tasks.js";
 import tasksRunner from "./core/tasks.runner.js";
 import { scripts } from "./scripts/index.js";
 import initConfig from "./init.js";
+import { checkUpdate } from "./lib/update.js";
 
-async function main() {
-  const args = await getArgs();
-  if (("help" in args && args.help) || ("version" in args && args.version))
-    return 0;
+async function run(args: Argv) {
   if (args.target === "init" && args.exec === undefined) {
     if (args.conf !== undefined || args.dryRun || args.task || args.scripts)
       throw new Error("Usage: nyatictl init");
@@ -50,6 +48,30 @@ async function main() {
     return 0;
   }
   return tasksRunner(config, plan, args);
+}
+
+async function main() {
+  const args = await getArgs();
+  if (("help" in args && args.help) || ("version" in args && args.version))
+    return 0;
+  if (args.target === "check-update" && args.exec === undefined) {
+    if (args.task || args.dryRun || !args.update)
+      throw new Error("Usage: nyatictl check-update");
+    console.log(await checkUpdate(true));
+    return 0;
+  }
+  const interactive =
+    process.stdout.isTTY && process.stdin.isTTY && !process.env.CI;
+  if (!interactive || !args.update || args.nonInteractive) return run(args);
+
+  const update = checkUpdate().catch(() => undefined);
+  const code = await run(args);
+  if (code === 0) {
+    void update.then((notice) => {
+      if (notice) console.log(notice);
+    });
+  }
+  return code;
 }
 
 try {

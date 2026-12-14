@@ -93,6 +93,8 @@ Setting `host` selects SSH and requires `username`. An empty hostname or an unre
 
 | Command | Description |
 |---------|-------------|
+| `nyatictl check-update` | Check npm for a newer release, even outside a project |
+| `nyatictl live --no-update` | Skip the automatic check and notification for this run |
 | `nyatictl init` | Create a Docker Compose starter config in `nyati.yml` |
 | `nyatictl <host> <task>` | Run one named task on a host |
 | `nyatictl <host>` | Run all non-lib tasks on specified host |
@@ -110,7 +112,13 @@ Setting `host` selects SSH and requires `username`. An empty hostname or an unre
 | `nyatictl all --parallel 2` | Run up to two hosts concurrently per step (default 4) |
 | `nyatictl all --non-interactive` | Disable prompts and retries for unattended runs |
 
-Validation and dry runs work offline. They skip credential lookup, environment file loading, and connections. A dry run resolves templates for the selected tasks and hides command text and messages. Use `--exec` to select a host named `validate`, `tasks`, or `hosts`.
+Validation and dry runs work offline even if the update check fails. They skip credential lookup, environment file loading, and connections. A dry run resolves templates for the selected tasks and hides command text and messages. Use `--exec` to select a host named `validate`, `tasks`, or `hosts`.
+
+## Updates
+
+Each interactive command checks npm for the latest nyatictl release without caching the result. The check runs alongside the command. If the command finishes first, the request can keep the CLI open until npm responds or the network request fails. Network errors are silent. Use `--no-update` to skip it. Help, version, CI, redirected input or output, and `--non-interactive` skip automatic checks.
+
+Run `nyatictl check-update` to check explicitly and see network errors. For global npm installations, run `npm install -g nyatictl@latest` to upgrade. nyatictl never installs updates automatically.
 
 ## Templating
 

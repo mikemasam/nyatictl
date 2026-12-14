@@ -20,6 +20,10 @@ Project commands
   $0 hosts           List host names from your config
   $0 tasks           List configured tasks, including library tasks
 
+Updates
+  $0 check-update    Compare the installed version with npm
+  --no-update              Skip the automatic check and notification
+
 Built-in scripts
   $0 scripts         List scripts available through extends
   $0 scripts <name>  Print the command without running it`,
@@ -74,6 +78,8 @@ Built-in scripts
       type: "boolean",
       description: "Disable prompts and retries for CI",
     })
+    .option("update", { type: "boolean", default: true })
+    .hide("update")
     .help()
     .alias("help", "h")
     .strictOptions()
