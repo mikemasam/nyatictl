@@ -3,8 +3,8 @@ import type { Task } from "../parsers/parse.config.js";
 type Script = Pick<Task, "cmd"> & Partial<Omit<Task, "name" | "cmd">>;
 
 const pull = "git pull";
-const down = "docker compose down";
-const up = "docker compose up -d --build";
+const down = "sudo docker compose down";
+const up = "sudo docker compose up -d --build";
 
 export const deploySteps = [pull, down, up] as const;
 export const deployCommand = deploySteps.join(" && ");
