@@ -1,54 +1,91 @@
-import { logger } from "../lib/logger.js";
-import type { Config, Task, SshClient } from "../types.js";
+import type { Config, Task } from "./parse.config.js";
+import type { Argv } from "./parse.argv.js";
+import type { Plan } from "../types.js";
 
-export default function parseTaskTemplate(
+function render(
   config: Config,
-  client: SshClient,
+  host: string,
   task: Task,
+  release: number,
 ): Task {
-  const command: Task = {
-    name: task.name,
-    cmd: task.cmd,
-    expect: task.expect === undefined ? 0 : task.expect,
-    message: task.message,
-    output: task.output,
-    dir: task.dir,
-    lib: task.lib,
-    retry: task.retry,
-    askpass: task.askpass,
+  function expand(value: string, field: string): string {
+    return value.replace(/\$\{([a-z_]*)\}/g, (_, key: string) => {
+      if (key === "appname") return config.appname;
+      if (key === "host") return host;
+      if (key === "release_version") return String(release);
+      if (key === "dir" && config.dir) return expand(config.dir, "dir");
+      if (
+        config.params &&
+        Object.prototype.hasOwnProperty.call(config.params, key)
+      )
+        return String(config.params[key] || "");
+      throw new Error(
+        "tasks." +
+          task.name +
+          "." +
+          field +
+          ": unresolved template parameter " +
+          key,
+      );
+    });
+  }
+  return {
+    ...task,
+    cmd: expand(task.cmd, "cmd"),
+    dir: expand(task.dir ?? config.dir ?? "", "dir"),
+    message: task.message && expand(task.message, "message"),
+    timeout: task.timeout ?? config.timeout,
   };
-  command.cmd = parseLiteralString(config, client, command.cmd) || "";
-  command.dir = parseLiteralString(config, client, command.dir);
-  command.message = parseLiteralString(config, client, command.message);
-  return command;
 }
 
-export function parseLiteralString(
+export default function buildPlan(
   config: Config,
-  client: SshClient,
-  _literal: string | undefined,
-): string | undefined {
-  if (!_literal) return _literal;
-  let literal = "" + _literal;
-  const params = [...literal.matchAll(/\$\{([a-z_]*)\}/g)];
-  const configParamKeys = Object.keys(config.params || {});
-  for (let i = 0; i < params.length; i++) {
-    const param = params[i];
-    let value: any = "";
-    if (param[1] === "appname") {
-      value = config.appname;
-    } else if (param[1] === "dir") {
-      value = parseLiteralString(config, client, config.dir);
-    } else if (param[1] === "host") value = client.name;
-    else if (param[1] === "release_version") {
-      value = String(config.release_version);
-    } else if (configParamKeys.indexOf(param[1]) > -1) {
-      value = config.params?.[param[1]] || "";
-    } else {
-      logger.error(`Invalid config param: ${param[0]}`);
-      process.exit(0);
-    }
-    literal = literal.replaceAll(param[0], value);
+  args: Argv,
+  file: string,
+): Plan[] {
+  const names = new Set<string>();
+  const errors: string[] = [];
+  for (const [i, t] of config.tasks.entries()) {
+    if (names.has(t.name))
+      errors.push("tasks." + i + ".name: duplicate task " + t.name);
+    names.add(t.name);
+    for (const h of t.hosts ?? [])
+      if (!Object.prototype.hasOwnProperty.call(config.hosts, h))
+        errors.push("tasks." + i + ".hosts: unknown host " + h);
   }
-  return literal;
+  if (errors.length)
+    throw new Error(errors.map((e) => file + ": " + e).join("\n"));
+  if (args.info) return [];
+  if (!args.target) throw new Error("Select a host or all");
+  if (
+    args.target !== "all" &&
+    !Object.prototype.hasOwnProperty.call(config.hosts, args.target)
+  )
+    throw new Error("Unknown host: " + args.target);
+  if (args.task && !names.has(args.task))
+    throw new Error("Unknown task: " + args.task);
+  const release = Date.now();
+  const plan: Plan[] = [];
+  for (const [name, server] of Object.entries(config.hosts)) {
+    if (args.target !== "all" && name !== args.target) continue;
+    const tasks = config.tasks.filter(
+      (t) =>
+        (args.task ? t.name === args.task : !t.lib) &&
+        (!t.hosts || t.hosts.includes(name)),
+    );
+    if (!tasks.length) continue;
+    try {
+      plan.push({
+        name,
+        server,
+        tasks: tasks.map((t) => render(config, name, t, release)),
+      });
+    } catch (err) {
+      throw new Error(
+        file + ": " + (err instanceof Error ? err.message : "template error"),
+      );
+    }
+  }
+  if (!plan.length) throw new Error("No tasks match the selected host(s)");
+  return plan;
 }

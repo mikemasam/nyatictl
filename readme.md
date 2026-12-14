@@ -1,7 +1,7 @@
 # nyatictl
 
 <p align="center">
-  <strong>Remote server automation via SSH</strong>
+  <strong>Local and remote deployment automation</strong>
 </p>
 
 <p align="center">
@@ -29,27 +29,30 @@ Execute tasks on multiple servers from a YAML config. Deploy code, run scripts, 
 npm install -g nyatictl
 ```
 
-Requires Node.js 18+ and SSH access to your servers.
+Use Node.js 20.19+, 22.12+, or 23+. Local tasks use /bin/sh. Remote tasks require SSH access and a POSIX-compatible shell.
 
 ## Quick Start
 
+Run `nyatictl init` in your project directory to create `nyati.yml` with a `live` SSH host and a `deploy` task that extends `docker.deploy`. It uses the directory name as `appname` and exits with an error if `nyati.yml` already exists. Initialization runs no deployment commands.
+
 ```bash
-# 1. Create nyati.yaml (see Config section below)
-# 2. Run on specific host
-nyatictl production
-
-# 3. Or run on all hosts
-nyatictl all
-
-# 4. Run specific task
-nyatictl --task deploy production
+nyatictl init
+nyatictl validate
+nyatictl live deploy --dry-run
 ```
+
+Set `NYATI_HOST` and `NYATI_USERNAME` in your local `.env` or shell. Load your SSH key into the agent and check that `dir` points to the remote checkout. It defaults to `/srv/${appname}`.
+
+Run `nyatictl live` for all regular tasks or `nyatictl live deploy` for just the deployment. Both run the same task in the starter config. Docker Compose stops the application before rebuilding it.
+
+If you also have `nyati.yaml`, it takes precedence. Select the generated file with `--conf nyati.yml`.
 
 ## Config
 
 Create `nyati.yaml` in your project root:
 
 ```yaml
+version: "1.0"
 appname: myapp
 hosts:
   production:
@@ -67,16 +70,46 @@ tasks:
     askpass: true
 ```
 
+### Deploy on this machine
+
+Save this as `nyati.yaml` and run `nyatictl local` from the project directory.
+
+```yaml
+version: "1.0"
+appname: myapp
+hosts:
+  local:
+    local: true
+tasks:
+  - name: build
+    cmd: npm run build
+    output: true
+```
+
+The `local: true` flag runs commands as the current user without SSH. A host named `local` with SSH settings still uses SSH. Local targets participate in `all`, so use task host filters when mixing local and remote steps.
+
 ## Commands
 
 | Command | Description |
 |---------|-------------|
+| `nyatictl init` | Create a Docker Compose starter config in `nyati.yml` |
+| `nyatictl <host> <task>` | Run one named task on a host |
 | `nyatictl <host>` | Run all non-lib tasks on specified host |
 | `nyatictl all` | Run all non-lib tasks on all hosts |
 | `nyatictl --task <name> <host>` | Run specific task |
 | `nyatictl --task <name> all` | Run specific task on all hosts |
 | `nyatictl --conf <file> <host>` | Custom config file |
 | `nyatictl --debug <host>` | Show detailed debug output |
+| `nyatictl validate` | Check the YAML schema, duplicate names, and host references |
+| `nyatictl tasks` | List task names, including library tasks |
+| `nyatictl scripts` | List built-in scripts without loading a config |
+| `nyatictl scripts docker.deploy` | Inspect the built-in deployment command |
+| `nyatictl hosts` | List host aliases |
+| `nyatictl all --dry-run` | Resolve the plan and print task names per host |
+| `nyatictl all --parallel 2` | Run up to two hosts concurrently per step (default 4) |
+| `nyatictl all --non-interactive` | Disable prompts and retries for unattended runs |
+
+Validation and dry runs work offline. They skip credential lookup, environment file loading, and connections. A dry run resolves templates for the selected tasks and hides command text and messages. Use `--exec` to select a host named `validate`, `tasks`, or `hosts`.
 
 ## Templating
 
@@ -96,6 +129,7 @@ nyatictl supports variable substitution in commands, directories, and messages u
 Define in `params` section:
 
 ```yaml
+version: "1.0"
 appname: myapp
 params:
   node_version: 18
@@ -117,16 +151,11 @@ tasks:
 
 ### Environment Variables
 
-Use `#env:VAR` for required or `#env?:VAR` for optional:
+Use `"#env:PASS"` to require `NYATI_PASS`. Use `"#env?:PASS"` to leave a missing or empty value unset. Quote these strings because YAML treats an unquoted # as a comment. An existing `NYATI_` prefix is preserved.
 
-```yaml
-hosts:
-  production:
-    host: server.com
-    username: admin
-    password: "#env:PROD_PASSWORD"    # Required - fails if not set
-    passphrase: "#env?:SSH_PASSPHRASE" # Optional - empty if not set
-```
+The process environment takes precedence over the host's local `credentialsFile`, which defaults to an optional `.env` in the current working directory. An explicitly configured file must exist. References work for SSH host, username, password, private key path, passphrase, agent socket, and sudo password.
+
+**Migration warning** — Move local credential settings from `envfile` to `credentialsFile` before deploying. Remove old local directory settings from `envpath`. Every variable in `envfile` is now sent to the target. Keep login credentials out of this file.
 
 ## Host Options
 
@@ -139,33 +168,76 @@ hosts:
     password: "#env:PASS"        # Password or env reference
     privateKey: ~/.ssh/id_rsa    # Path to SSH key
     passphrase: "#env?:KEY_PASS" # Key passphrase
-    envpath: /etc/environment    # Source env file on remote
-    envfile: .env                # Upload local env file
+    # agent: true                # Force SSH agent authentication
+    sudoPassword: "#env?:SUDO"   # Independent of SSH authentication
+    credentialsFile: .env        # Read login values locally
+    envpath: /etc/myapp/env      # Source on target
+    envfile: .env.deploy         # Send application variables to target
     output: true                 # Always show output
 ```
+
+With just `host` and `username`, nyatictl uses your SSH agent through `SSH_AUTH_SOCK`. Run `ssh-add -l` to check loaded keys.
+
+- A supplied `password` or `privateKey` disables automatic agent selection. If optional references resolve to neither, the agent remains the default.
+- `passphrase` unlocks an explicit `privateKey`. On its own it has no effect. Agent authentication does not require `NYATI_PASSPHRASE_KEY`.
+- Set `agent: true` or a socket path to force agent authentication and skip password and key lookup. Set `agent: false` to disable it and prompt for a password if no credentials are supplied.
+
+## Built-in scripts
+
+Use `extends` on a named task to inherit a script bundled with nyatictl. No separate scripts folder or flag is required. Set `dir` to the Git checkout containing your Compose file.
+
+```yaml
+version: "1.0"
+appname: myapp
+dir: /srv/myapp
+hosts:
+  production:
+    host: example.com
+    username: deploy
+tasks:
+  - name: deploy
+    extends: docker.deploy
+    timeout: 600000
+    output: true
+```
+
+Preview with `nyatictl production --task deploy --dry-run`. Run with `nyatictl production --task deploy`.
+
+```sh
+git pull && docker compose down && docker compose up -d --build
+```
+
+Each step runs only if the previous one succeeds. **Expect downtime** while Compose rebuilds. A failed build can leave the application offline.
+
+You can also extend `git.pull`, `docker.down`, and `docker.up` separately. Every task needs a local `name` and either `cmd` or `extends`. Explicit fields override inherited values, including `cmd`. Unknown script names fail validation. Use `--exec scripts` to target a host named `scripts`.
 
 ## Task Options
 
 ```yaml
 tasks:
   - name: deploy                  # Task name (no spaces)
-    cmd: ./deploy.sh             # Command to execute
+    cmd: sudo ./deploy.sh        # Command to execute
     expect: 0                    # Expected exit code (default: 0)
     message: "Deployed!"         # Success message to print
     output: 1                    # Show stdout/stderr
     dir: /var/www/myapp          # Working directory
     retry: 1                     # Prompt retry on failure
     askpass: 1                   # Use sudo password
-    error: 1                     # Custom error code tolerance
+    timeout: 60000               # Milliseconds for this attempt
     hosts: [prod1, prod2]        # Run only on specific hosts
     lib: 1                       # Library task (run with --task)
 ```
+
+Flags accept both booleans and 1 or 0. For password-based sudo, start the command with `sudo ` and set `askpass: true`. nyatictl supplies a separate password only when sudo requests it with a unique prompt. Without `sudoPassword`, this requires an interactive terminal.
+
+Set top-level `timeout` in milliseconds to change the five-minute default. A task can override it. On timeout nyatictl kills the local process group or requests termination over SSH and closes the channel. Remote processes may survive if the server ignores the signal.
 
 ## Examples
 
 ### 1. Deploy a Node.js App
 
 ```yaml
+version: "1.0"
 appname: myapp
 dir: "/var/www/${appname}/"
 hosts:
@@ -191,6 +263,7 @@ tasks:
 ### 2. Database Backup
 
 ```yaml
+version: "1.0"
 appname: myapp
 params:
   backup_dir: /backups
@@ -212,6 +285,7 @@ tasks:
 ### 3. Health Check
 
 ```yaml
+version: "1.0"
 appname: myapp
 hosts:
   prod1:
@@ -240,6 +314,7 @@ tasks:
 ### 4. Multiple Environments
 
 ```yaml
+version: "1.0"
 appname: myapp
 hosts:
   staging:
@@ -265,6 +340,7 @@ tasks:
 Define utility tasks that run on-demand only:
 
 ```yaml
+version: "1.0"
 appname: myapp
 hosts:
   production:
@@ -295,6 +371,7 @@ nyatictl --task clear_cache all
 Run tasks on specific hosts only:
 
 ```yaml
+version: "1.0"
 appname: myapp
 hosts:
   db1:
@@ -325,6 +402,7 @@ tasks:
 Load environment variables from remote or local files:
 
 ```yaml
+version: "1.0"
 appname: myapp
 hosts:
   production:
@@ -332,49 +410,23 @@ hosts:
     username: admin
     password: "#env:PASS"
     envpath: /etc/myapp/env      # Source on remote before exec
-    envfile: .env.production     # Upload local file before exec
+    envfile: .env.production     # Send local application variables
 tasks:
   - name: run
     cmd: npm start
     expect: 0
 ```
 
+nyatictl changes to the working directory, sources the trusted shell file at `envpath` on the target, then applies values parsed from the local dotenv file at `envfile`. The latter wins for overlapping names. Values travel over stdin and require `base64 -d` on the target. No copy of the file is saved there.
+
 ## How It Works
 
-```
-+------------------+     +------------------+     +------------------+
-|   nyatictl CLI   | --> |   YAML Config    | --> |  SSH Connection  |
-+------------------+     +------------------+     +------------------+
-        |                       |                       |
-        |                       |                       |
-        v                       v                       v
-  Parse Args &            Template Variables       Execute Tasks
-  Load Config             Substitute ${var}        Check Exit Codes
-                                                  Handle Retries
-```
-
-### Architecture
-
-1. **CLI Parsing** — Parses command-line arguments and loads YAML config
-2. **Template Engine** — Substitutes variables (`${var}`) with values
-3. **SSH Manager** — Creates connection pool to all configured hosts
-4. **Task Runner** — Executes tasks sequentially on each host
-5. **Output Handling** — Logs results, handles retries, shows output
-
-### Execution Flow
-
-```
-For each task:
-  For each host:
-    1. Parse template (substitute variables)
-    2. Connect via SSH (if not connected)
-    3. Change to work dir (if specified)
-    4. Source env file (if specified)
-    5. Execute command
-    6. Check exit code against expected
-    7. Print message/output on success
-    8. Retry or fail on error
-```
+1. Validate the configuration and select hosts and tasks.
+2. Resolve command, directory, and message templates for each selected host.
+3. Load local settings and connect to the required SSH hosts.
+4. Run each task across its hosts with bounded concurrency. Wait for the current task to finish before starting the next one. Use `--parallel 1` for serial execution.
+5. Compare exit codes, offer configured retries, and skip later tasks after failure. The summary lists results by host. Each attempt retains the last 64 KiB of combined output. Debug mode shows this output once.
+6. Close connections and exit with a nonzero status on failure.
 
 ## Security Notes
 

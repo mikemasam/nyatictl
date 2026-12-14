@@ -9,11 +9,9 @@ hosts:
     host: "#env?:TEST_HOST"
     username: "#env?:TEST_USERNAME"
     port: 22
-    _password: "#env?:TEST_PASSWORD"
     privateKey: "#env:TEST_PRIVATE_KEY"
     passphrase: "#env:PASSPHRASE_KEY"
-    envpath: .
-    envfile: .env
+    credentialsFile: .env
     debug: false
     output: true
   production:
@@ -23,8 +21,7 @@ hosts:
     password: "#env:PROD_PASSWORD"
     privateKey: "#env:PROD_KEY_PATH"
     passphrase: "#env?:PROD_PASSPHRASE"
-    envpath: .
-    envfile: .prod.env
+    credentialsFile: .env
     debug: false
     output: false
   staging:
@@ -32,7 +29,7 @@ hosts:
     username: developer
     privateKey: "/home/user/.ssh/staging_id_rsa"
     passphrase: "#env?:STAGING_PASSPHRASE"
-    envfile: .staging.env
+    credentialsFile: .staging.env
 tasks:
   - name: basic_task
     cmd: echo "Hello World"
@@ -82,7 +79,7 @@ tasks:
   - name: print_host
     cmd: echo "On Host ${host}"
     expect: 0
-    hosts: ["live", "local"]
+    hosts: ["local"]
   - name: version_info
     cmd: "echo App: ${appname}, Dir: ${dir}, Version: ${release_version}"
     expect: 0

@@ -1,99 +1,81 @@
-import ora from "ora";
-import prompt from "prompt";
-import type { SshClient, Task, Argv, Config } from "../types.js";
-import { logger } from "../lib/logger.js";
-import parseTaskTemplate from "../parsers/parse.tasks.js";
-
-prompt.message = "Nyatictl";
+import type clientsManager from "./clients.manager.js";
+import type { Config } from "../parsers/parse.config.js";
+import type { Argv } from "../parsers/parse.argv.js";
+import { ask } from "../lib/get.input.js";
+import { parallel } from "./clients.manager.js";
 
 export default async function tasksRunner(
   config: Config,
-  clients: SshClient[],
-  tasks: Task[],
-): Promise<number> {
-  if (config.argv.debug) {
-    logger.setLevel(0);
-    //logger.setTimestamps(true);
-  }
-
-  let includeLib = 0;
-  if (config.argv.task) {
-    includeLib = 1;
-    tasks = tasks.filter((t) => t.name === config.argv.task);
-    if (tasks.length === 0) {
-      logger.error(`Task not found: ${config.argv.task}`);
-      return 1;
+  manager: ReturnType<typeof clientsManager>,
+  args: Argv,
+) {
+  const { clients } = manager;
+  const results = new Map<string, string>();
+  let failed = false;
+  try {
+    await manager.open();
+    for (const { name } of config.tasks) {
+      const batch = clients.flatMap((entry) => {
+        const task = entry.tasks.find((t) => t.name === name);
+        return task ? [{ entry, task }] : [];
+      });
+      await parallel(batch, args.parallel, async ({ entry, task }) => {
+        if (failed) return;
+        const label = entry.name + "/" + task.name;
+        for (;;) {
+          console.log("Running " + label);
+          const { code, output, error } = await entry.client.exec(task);
+          const ok = !error && code === task.expect;
+          const status = ok
+            ? "OK"
+            : "FAILED (" +
+              (error ?? "exit " + code + ", expected " + task.expect) +
+              ")";
+          results.set(label, status);
+          if (
+            output &&
+            (!ok ||
+              args.debug ||
+              entry.server.output ||
+              task.output ||
+              task.debug ||
+              entry.server.debug)
+          )
+            console.log("[" + label + "] " + output.trimEnd());
+          if (ok) {
+            if (task.message) console.log("[" + label + "] " + task.message);
+            return;
+          }
+          console.error(label + " " + status);
+          if (
+            task.retry &&
+            !args.nonInteractive &&
+            process.stdin.isTTY &&
+            /^y(es)?$/i.test(
+              await ask("Retry " + label + "? [y/n]", false, false),
+            )
+          )
+            continue;
+          failed = true;
+          return;
+        }
+      });
+      if (failed) break;
     }
-  }
-  for (let t = 0; t < tasks.length; t++) {
-    const task = tasks[t];
-    if (task.lib && !includeLib) continue;
-    const res = await taskRunner(clients, task, config);
-    if (res === -1) return -1;
-  }
-  return 0;
-}
-
-async function taskRunner(
-  clients: SshClient[],
-  task: Task,
-  config: Config,
-): Promise<number> {
-  for (let i = 0; i < clients.length; i++) {
-    const client = clients[i];
-    if (task.hosts !== undefined) {
-      if (!task.hosts.includes(client.name)) {
-        logger.warn(`Task :${task.name} skipped for host :${client.name}`);
-        continue;
-      }
-    }
-    const result = await taskRunnerClient(client, task, config);
-    if (result === -1) return result;
-  }
-  return 0;
-}
-
-async function taskRunnerClient(
-  client: SshClient,
-  _task: Task,
-  config: Config,
-): Promise<number> {
-  const task = parseTaskTemplate(config, client, _task);
-  const spinner = ora(`Running: ${task.name}`).start();
-  const [code, output, cmd] = await client.exec(task, spinner, config);
-  if (code === task.expect) {
-    spinner.stop();
-    logger.taskSuccess(client, task.name, code, task.message);
-    if (task.output || config.argv.debug)
-      logger.debug(
-        `----------------Start Output---------------\n${output}\n-------------End Output--------------`,
+    return failed ? 1 : 0;
+  } finally {
+    console.log("\nDeployment summary");
+    for (const { name, tasks } of clients) {
+      console.log(
+        name +
+          ": " +
+          tasks
+            .map(
+              (t) =>
+                t.name + " " + (results.get(name + "/" + t.name) ?? "SKIPPED"),
+            )
+            .join(", "),
       );
-    if (task.output || config.argv.debug) {
-      logger.consoleOutput(cmd, output);
     }
-  } else {
-    spinner.stop();
-    logger.taskFail(client, task.name, code, task.message);
-    logger.consoleOutput(cmd, output);
-    if (config.argv.debug) {
-      logger.debug(
-        `----------------Start Error Output---------------\n${output}\n-------------End Error Output--------------`,
-      );
-    }
-    if (task.retry) {
-      const result = await prompt
-        .get([
-          {
-            name: "value",
-            description: `Retry '${task.name}' [y/n]`,
-            required: true,
-            type: "string",
-          },
-        ])
-        .catch(() => ({ value: false }));
-      if (result.value == "y") return taskRunnerClient(client, task, config);
-    }
-    return -1;
   }
-  return 0;
 }

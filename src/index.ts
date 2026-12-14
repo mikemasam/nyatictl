@@ -1,74 +1,66 @@
 #!/usr/bin/env node
-import getArgv from "./parsers/parse.argv.js";
-import loadConfig from "./parsers/parse.config.js";
-import printHelp from "./print.help.js";
+import { readdirSync } from "node:fs";
+import getArgs from "./parsers/parse.argv.js";
+import loadConfig, { configPath } from "./parsers/parse.config.js";
+import buildPlan from "./parsers/parse.tasks.js";
+import clientsManager from "./core/clients.manager.js";
 import tasksRunner from "./core/tasks.runner.js";
-import clietsManager from "./core/clients.manager.js";
-import { logger } from "./lib/logger.js";
-import { DateTime } from "luxon";
-import fs from "fs";
-import path from "path";
-import type { Config, Argv, Task } from "./types.js";
+import { scripts } from "./scripts/index.js";
+import initConfig from "./init.js";
 
-const APP_VERSION_LOCK = 11;
-
-const _argv: Argv = await getArgv();
-if (_argv.h || _argv.help) {
-  printHelp(_argv, null);
-  process.exit(0);
-}
-const config: Config | null = await loadConfig(_argv);
-
-if (!config) {
-  printHelp(_argv, null);
-  process.exit(0);
-}
-checkVersionNumber(config);
-config.release_version = DateTime.now().toMillis();
-
-const tasks: Task[] = config?.tasks;
-if (config.argv.scripts) await loadScripts();
-exec(config);
-
-async function exec(config: Config): Promise<void> {
-  const man = clietsManager(config);
-  await man.open();
-  const code = await tasksRunner(config, man.clients, tasks);
-  await man.close();
-  return process.exit(code);
-}
-
-async function loadScripts(): Promise<void> {
-  const dir = path.resolve("./scripts");
-  const scripts = fs.readdirSync(dir);
-  for (let i = 0; i < scripts.length; i++) {
-    const script = scripts[i];
-    const scriptConfig = await loadConfig({ conf: `${dir}/${script}` } as Argv);
-    if (!scriptConfig || !scriptConfig.tasks) continue;
-    const _commands = scriptConfig.tasks;
-    for (let j = 0; j < _commands.length; j++) {
-      tasks.push(_commands[j]);
+async function main() {
+  const args = await getArgs();
+  if (("help" in args && args.help) || ("version" in args && args.version))
+    return 0;
+  if (args.target === "init" && args.exec === undefined) {
+    if (args.conf !== undefined || args.dryRun || args.task || args.scripts)
+      throw new Error("Usage: nyatictl init");
+    initConfig();
+    return 0;
+  }
+  if (args.listScripts) {
+    const name = args._[1]?.toString();
+    if (name === undefined) console.log([...scripts.keys()].join("\n"));
+    else {
+      const script = scripts.get(name);
+      if (!script) throw new Error("Unknown built-in script: " + name);
+      console.log(script.cmd);
     }
+    return 0;
+  }
+  const file = configPath(args.conf);
+  const config = loadConfig(file);
+  if (args.scripts)
+    for (const script of readdirSync("./scripts")) {
+      config.tasks.push(...loadConfig("./scripts/" + script).tasks);
+    }
+  const plan = buildPlan(config, args, file);
+  if (args.info) {
+    if (args.target === "hosts")
+      console.log(Object.keys(config.hosts).join("\n"));
+    if (args.target === "tasks")
+      console.log(config.tasks.map((t) => t.name).join("\n"));
+    if (args.target === "validate") console.log("Configuration valid");
+    return 0;
+  }
+  if (args.dryRun) {
+    for (const item of plan)
+      console.log(
+        item.name + ": " + item.tasks.map((t) => t.name).join(" -> "),
+      );
+    return 0;
+  }
+  const manager = clientsManager(plan, args.parallel, !!args.nonInteractive);
+  try {
+    return await tasksRunner(config, manager, args);
+  } finally {
+    manager.close();
   }
 }
 
-function checkVersionNumber(config: Config): void {
-  if (!config.version) {
-    logger.error("Invalid config version number");
-    process.exit(0);
-  }
-  const v = parseInt((config.version + "").split(".").join(""));
-  if (isNaN(v)) {
-    logger.error("Invalid config version number");
-    process.exit(0);
-  }
-  return;
-  /*
-  if (v < APP_VERSION_LOCK) {
-    logger.error(`You are using an older version ${config.version} of nyatictl`);
-    logger.info("Update nyati.yaml to latest version with:");
-    logger.info("  npm i -g nyatictl");
-    process.exit(0);
-  }
-  */
+try {
+  process.exitCode = await main();
+} catch (err) {
+  console.error(err instanceof Error ? err.message : "Deployment failed");
+  process.exitCode = 1;
 }
