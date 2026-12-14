@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
-import type { Plan, Result } from "../types.js";
+import { StringDecoder } from "node:string_decoder";
+import { deployCommand, deploySteps } from "../scripts/index.js";
+import type { CommandEvents, Plan, Result } from "../types.js";
 import type { Task } from "../parsers/parse.config.js";
 import { ask, type Settings } from "./get.input.js";
 
@@ -39,9 +41,19 @@ function command(plan: Plan, task: Task, settings: Settings) {
     task.askpass && /^\s*sudo\s+/.test(task.cmd)
       ? "nyati-" + randomUUID() + ":"
       : undefined;
-  const cmd = marker
+  let cmd = marker
     ? task.cmd.replace(/^\s*sudo\s+/, "sudo -S -p " + quote(marker) + " ")
     : task.cmd;
+  // Only instrument known commands. Never parse or print arbitrary shell text.
+  const boundary =
+    cmd === deployCommand ? "\x1e" + randomUUID() + "\x1f" : undefined;
+  if (boundary) {
+    // Use one stream for output and boundaries so labels precede their output.
+    const signal = "printf %s " + quote(boundary) + " >&2";
+    cmd = deploySteps
+      .map((step) => signal + " && " + step + " >&2")
+      .join(" && ");
+  }
   // A setup failure must never satisfy a task's expected nonzero exit code.
   const setup = steps.length
     ? steps.join(" && ") +
@@ -53,6 +65,7 @@ function command(plan: Plan, task: Task, settings: Settings) {
     script: setup + "(\n" + cmd + "\n)",
     input,
     marker,
+    boundary,
   };
 }
 
@@ -64,11 +77,30 @@ export interface Channel {
   stop: () => void;
 }
 const limit = 64 * 1024;
+
+// Preserve split UTF-8 characters and bound partial lines from verbose tools.
+function lineWriter(write: (line: string) => void) {
+  const decoder = new StringDecoder("utf8");
+  let pending = "";
+  return (data?: Buffer) => {
+    const lines = (
+      pending + (data ? decoder.write(data) : decoder.end())
+    ).split(/\r\n?|\n/);
+    pending = lines.pop() ?? "";
+    if (lines.length) write(lines.join("\n"));
+    if (pending && (!data || pending.length >= 8192)) {
+      write(pending);
+      pending = "";
+    }
+  };
+}
+
 export function execute(
   plan: Plan,
   task: Task,
   settings: Settings,
   nonInteractive: boolean,
+  events: CommandEvents,
   start: (
     script: string,
     ready: (channel: Channel) => void,
@@ -76,19 +108,25 @@ export function execute(
   ) => void,
   cancel: () => void,
 ): Promise<Result> {
-  const { script, input, marker } = command(plan, task, settings);
+  const { script, input, marker, boundary } = command(plan, task, settings);
   return new Promise((resolve) => {
     let channel: Channel | undefined;
     let done = false,
       truncated = false;
     let output: Buffer = Buffer.alloc(0);
-    function append(data: Buffer) {
+    const stdout = events.output && lineWriter(events.output);
+    const stderr = events.output && lineWriter(events.output);
+    function append(data: Buffer, writer = stderr) {
+      if (done || !data.length) return;
+      if (writer) return writer(data);
       if (output.length + data.length > limit) truncated = true;
       output = Buffer.concat([output, data]).subarray(-limit);
     }
     function finish(code: number | null, error?: string) {
       if (done) return;
       done = true;
+      stdout?.();
+      stderr?.();
       clearTimeout(timer);
       if (error) {
         if (channel) channel.stop();
@@ -114,13 +152,38 @@ export function execute(
       for (const stream of [ch.stdin, ch.stdout, ch.stderr])
         stream.on("error", () => fail("command stream failed"));
       ch.onClose((code) => {
+        if (tail.length) append(tail);
         if (pending && !sent) append(Buffer.from(pending));
         finish(code);
       });
-      ch.stdout.on("data", append);
+      ch.stdout.on("data", (data: Buffer) => append(data, stdout));
       let pending = "",
         sent = false;
+      // SSH can split or coalesce step boundaries across stderr packets.
+      let step = 0;
+      const separator = boundary && Buffer.from(boundary);
+      let tail: Buffer = Buffer.alloc(0);
       ch.stderr.on("data", async (data: Buffer) => {
+        if (done) return;
+        if (separator) {
+          let chunk = Buffer.concat([tail, data]);
+          let index;
+          while ((index = chunk.indexOf(separator)) >= 0) {
+            append(chunk.subarray(0, index));
+            stderr?.();
+            events.step(deploySteps[step++]);
+            chunk = chunk.subarray(index + separator.length);
+          }
+          const last = chunk.lastIndexOf(separator[0]);
+          const partial =
+            last >= 0 &&
+            separator
+              .subarray(0, chunk.length - last)
+              .equals(chunk.subarray(last));
+          tail = partial ? chunk.subarray(last) : Buffer.alloc(0);
+          append(partial ? chunk.subarray(0, last) : chunk);
+          return;
+        }
         if (!marker || sent) {
           append(data);
           return;

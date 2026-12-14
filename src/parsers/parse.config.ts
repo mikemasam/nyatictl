@@ -27,6 +27,10 @@ const server = z
     debug: flag.optional(),
   })
   .strict()
+  .nullable()
+  // A bare YAML alias (e.g. "local:") parses as null. Decide the transport
+  // before resolving environment references so a missing SSH host stays an error.
+  .transform((s) => ({ ...s, local: s?.local ?? s?.host === undefined }))
   .superRefine((s, ctx) => {
     if (s.local) {
       for (const key of [

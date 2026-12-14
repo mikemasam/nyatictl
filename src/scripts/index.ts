@@ -6,9 +6,12 @@ const pull = "git pull";
 const down = "docker compose down";
 const up = "docker compose up -d --build";
 
+export const deploySteps = [pull, down, up] as const;
+export const deployCommand = deploySteps.join(" && ");
+
 export const scripts: ReadonlyMap<string, Script> = new Map([
   ["git.pull", { cmd: pull }],
   ["docker.down", { cmd: down }],
   ["docker.up", { cmd: up }],
-  ["docker.deploy", { cmd: [pull, down, up].join(" && ") }],
+  ["docker.deploy", { cmd: deployCommand }],
 ]);

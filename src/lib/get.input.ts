@@ -1,3 +1,4 @@
+import { progress } from "./progress.js";
 import prompt from "prompt";
 import dotenv from "dotenv";
 import { readFileSync, existsSync } from "node:fs";
@@ -14,9 +15,11 @@ export function ask(
   if (nonInteractive || !process.stdin.isTTY)
     throw new Error(label + " requires interactive input");
   const answer = queue.then(async () => {
-    const result = await prompt.get<{ value: string }>([
-      { name: "value", description: label, required: true, hidden },
-    ]);
+    const result = await progress.prompt(() =>
+      prompt.get<{ value: string }>([
+        { name: "value", description: label, required: true, hidden },
+      ]),
+    );
     return result.value;
   });
   queue = answer.then(
@@ -81,7 +84,8 @@ export function prepare({ server: s, name, tasks }: Plan) {
         agent === true ? process.env.SSH_AUTH_SOCK : resolve("agent", agent);
       if (!auth.agent)
         throw new Error(
-          name + ".agent: missing SSH agent socket. Set SSH_AUTH_SOCK or configure password, privateKey, or agent: false for a password prompt.",
+          name +
+            ".agent: missing SSH agent socket. Set SSH_AUTH_SOCK or configure password, privateKey, or agent: false for a password prompt.",
         );
     }
   }

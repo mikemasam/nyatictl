@@ -10,8 +10,12 @@ export interface Result {
   output: string;
   error?: string;
 }
+export interface CommandEvents {
+  step: (label: string) => void;
+  output?: (line: string) => void;
+}
 export interface Client {
   connect(): Promise<void>;
   disconnect(): void;
-  exec(task: Task): Promise<Result>;
+  exec(task: Task, events: CommandEvents): Promise<Result>;
 }

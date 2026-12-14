@@ -3,7 +3,6 @@ import { readdirSync } from "node:fs";
 import getArgs from "./parsers/parse.argv.js";
 import loadConfig, { configPath } from "./parsers/parse.config.js";
 import buildPlan from "./parsers/parse.tasks.js";
-import clientsManager from "./core/clients.manager.js";
 import tasksRunner from "./core/tasks.runner.js";
 import { scripts } from "./scripts/index.js";
 import initConfig from "./init.js";
@@ -50,12 +49,7 @@ async function main() {
       );
     return 0;
   }
-  const manager = clientsManager(plan, args.parallel, !!args.nonInteractive);
-  try {
-    return await tasksRunner(config, manager, args);
-  } finally {
-    manager.close();
-  }
+  return tasksRunner(config, plan, args);
 }
 
 try {

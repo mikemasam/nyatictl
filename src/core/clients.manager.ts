@@ -1,3 +1,4 @@
+import { progress } from "../lib/progress.js";
 import type { Plan } from "../types.js";
 import { prepare } from "../lib/get.input.js";
 import LocalClient from "../lib/local.client.js";
@@ -44,7 +45,28 @@ export default function clientsManager(
   });
   return {
     clients,
-    open: () => parallel(clients, limit, (entry) => entry.client.connect()),
+    open: () =>
+      parallel(clients, limit, async ({ name, server, client }) => {
+        progress.start(
+          name,
+          server.local ? "Preparing local shell" : "Connecting over SSH",
+        );
+        try {
+          await client.connect();
+          progress.finish(
+            name,
+            true,
+            server.local ? "Local shell ready" : "Connected",
+          );
+        } catch (error) {
+          progress.finish(
+            name,
+            false,
+            server.local ? "Local setup failed" : "SSH connection failed",
+          );
+          throw error;
+        }
+      }),
     close: () => {
       for (const entry of clients) entry.client.disconnect();
     },

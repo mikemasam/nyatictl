@@ -78,15 +78,16 @@ Save this as `nyati.yaml` and run `nyatictl local` from the project directory.
 version: "1.0"
 appname: myapp
 hosts:
-  local:
-    local: true
+  local: {}
 tasks:
   - name: build
     cmd: npm run build
     output: true
 ```
 
-The `local: true` flag runs commands as the current user without SSH. A host named `local` with SSH settings still uses SSH. Local targets participate in `all`, so use task host filters when mixing local and remote steps.
+Omit `host` to run commands on this machine as the current user. Any alias works, including `local: {}` or a bare `local:`. You can still set `local: true`. Local targets participate in `all`, so use task host filters when mixing local and remote steps.
+
+Setting `host` selects SSH and requires `username`. An empty hostname or an unresolved environment reference fails instead of falling back to local execution. SSH-only settings are invalid on local targets.
 
 ## Commands
 
@@ -162,7 +163,7 @@ The process environment takes precedence over the host's local `credentialsFile`
 ```yaml
 hosts:
   production:
-    host: server.com              # Hostname or IP (required)
+    host: server.com              # Hostname or IP for SSH. Omit to run locally.
     username: deploy              # SSH username (required)
     port: 22                     # SSH port (default: 22)
     password: "#env:PASS"        # Password or env reference
@@ -425,8 +426,16 @@ nyatictl changes to the working directory, sources the trusted shell file at `en
 2. Resolve command, directory, and message templates for each selected host.
 3. Load local settings and connect to the required SSH hosts.
 4. Run each task across its hosts with bounded concurrency. Wait for the current task to finish before starting the next one. Use `--parallel 1` for serial execution.
-5. Compare exit codes, offer configured retries, and skip later tasks after failure. The summary lists results by host. Each attempt retains the last 64 KiB of combined output. Debug mode shows this output once.
+5. Compare exit codes, offer configured retries, and skip later tasks after failure. The summary lists results by host. With output hidden, each failed attempt shows the last 64 KiB of combined output.
 6. Close connections and exit with a nonzero status on failure.
+
+## Deployment progress
+
+Each active host has a timer and a status line. SSH hosts show connection and authentication progress. Local hosts show shell preparation. Task counters follow the tasks selected for each host, including host filters.
+
+The built-in `docker.deploy` task reports Git pull, Compose shutdown, and Compose rebuild separately. Custom commands show the task name to keep command text private. Use `output: true` to stream a task’s output or `--debug` to stream every task. Only enable output when it is safe to display the logs.
+
+The summary shows task durations, successes, failures, and skipped tasks. Piped output and CI logs use plain status lines without animations.
 
 ## Security Notes
 
