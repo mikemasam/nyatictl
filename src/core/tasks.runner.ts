@@ -3,7 +3,7 @@ import clientsManager, { parallel } from "./clients.manager.js";
 import type { Config } from "../parsers/parse.config.js";
 import type { Argv } from "../parsers/parse.argv.js";
 import type { Plan } from "../types.js";
-import { ask } from "../lib/get.input.js";
+import { askRetry } from "../lib/get.input.js";
 import {
   header,
   elapsed,
@@ -75,9 +75,7 @@ export default async function tasksRunner(
             task.retry &&
             !args.nonInteractive &&
             process.stdin.isTTY &&
-            /^y(es)?$/i.test(
-              await ask("Retry " + label + "? [y/n]", false, false),
-            )
+            /^y(es)?$/i.test(await askRetry(label))
           )
             continue;
           failed = true;

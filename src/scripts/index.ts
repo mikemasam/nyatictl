@@ -11,7 +11,7 @@ export const deployCommand = deploySteps.join(" && ");
 
 export const scripts: ReadonlyMap<string, Script> = new Map([
   ["git.pull", { cmd: pull }],
-  ["docker.down", { cmd: down }],
-  ["docker.up", { cmd: up }],
-  ["docker.deploy", { cmd: deployCommand }],
+  ["docker.down", { cmd: down, askpass: true }],
+  ["docker.up", { cmd: up, askpass: true }],
+  ["docker.deploy", { cmd: deployCommand, askpass: true }],
 ]);

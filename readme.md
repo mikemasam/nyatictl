@@ -162,7 +162,7 @@ tasks:
 
 Use `"#env:PASS"` to require `NYATI_PASS`. Use `"#env?:PASS"` to leave a missing or empty value unset. Quote these strings because YAML treats an unquoted # as a comment. An existing `NYATI_` prefix is preserved.
 
-The process environment takes precedence over the host's local `credentialsFile`, which defaults to an optional `.env` in the current working directory. An explicitly configured file must exist. References work for SSH host, username, password, private key path, passphrase, agent socket, and sudo password.
+The process environment takes precedence over the host's local `credentialsFile`, which defaults to an optional `.env` in the current working directory. An explicitly configured file must exist. References work for SSH host, username, password, private key path, passphrase, and agent socket.
 
 **Migration warning** — Move local credential settings from `envfile` to `credentialsFile` before deploying. Remove old local directory settings from `envpath`. Every variable in `envfile` is now sent to the target. Keep login credentials out of this file.
 
@@ -178,7 +178,6 @@ hosts:
     privateKey: ~/.ssh/id_rsa    # Path to SSH key
     passphrase: "#env?:KEY_PASS" # Key passphrase
     # agent: true                # Force SSH agent authentication
-    sudoPassword: "#env?:SUDO"   # Independent of SSH authentication
     credentialsFile: .env        # Read login values locally
     envpath: /etc/myapp/env      # Source on target
     envfile: .env.deploy         # Send application variables to target
@@ -213,8 +212,10 @@ tasks:
 Preview with `nyatictl production --task deploy --dry-run`. Run with `nyatictl production --task deploy`.
 
 ```sh
-git pull && docker compose down && docker compose up -d --build
+git pull && sudo docker compose down && sudo docker compose up -d --build
 ```
+
+The Docker scripts enable `askpass` by default. Git runs as the login user. When sudo requests a password, nyatictl pauses progress and asks you directly. Each typed character appears as `*`. Use Backspace to correct a character or Ctrl+U to clear the entry. It never reads a sudo password from configuration or reuses your SSH login password. If sudo needs a password in a non-interactive run, the task fails.
 
 Each step runs only if the previous one succeeds. **Expect downtime** while Compose rebuilds. A failed build can leave the application offline.
 
@@ -231,13 +232,13 @@ tasks:
     output: 1                    # Show stdout/stderr
     dir: /var/www/myapp          # Working directory
     retry: 1                     # Prompt retry on failure
-    askpass: 1                   # Use sudo password
+    askpass: 1                   # Detect interactive password prompts
     timeout: 60000               # Milliseconds for this attempt
     hosts: [prod1, prod2]        # Run only on specific hosts
     lib: 1                       # Library task (run with --task)
 ```
 
-Flags accept both booleans and 1 or 0. For password-based sudo, start the command with `sudo ` and set `askpass: true`. nyatictl supplies a separate password only when sudo requests it with a unique prompt. Without `sudoPassword`, this requires an interactive terminal.
+Flags accept both booleans and 1 or 0. Set `askpass: true` on trusted tasks that need interactive password input. SSH tasks request a terminal so commands can prompt normally. Local tasks and tasks with an `envfile` use stdin for a leading `sudo` command. Enter a password only when you expect a prompt from the displayed host and task.
 
 Set top-level `timeout` in milliseconds to change the five-minute default. A task can override it. On timeout nyatictl kills the local process group or requests termination over SSH and closes the channel. Remote processes may survive if the server ignores the signal.
 

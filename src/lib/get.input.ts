@@ -1,32 +1,89 @@
 import { progress } from "./progress.js";
+import chalk from "chalk";
 import prompt from "prompt";
+import { on } from "node:events";
+import { emitKeypressEvents } from "node:readline";
 import dotenv from "dotenv";
 import { readFileSync, existsSync } from "node:fs";
 import { homedir } from "node:os";
 import type { ConnectConfig } from "ssh2";
 import type { Plan } from "../types.js";
 
+prompt.message = "";
+prompt.colors = false;
+prompt.delimiter = ":";
+
 let queue = Promise.resolve();
-export function ask(
-  label: string,
-  nonInteractive: boolean,
-  hidden = true,
-): Promise<string> {
-  if (nonInteractive || !process.stdin.isTTY)
-    throw new Error(label + " requires interactive input");
-  const answer = queue.then(async () => {
-    const result = await progress.prompt(() =>
-      prompt.get<{ value: string }>([
-        { name: "value", description: label, required: true, hidden },
-      ]),
-    );
-    return result.value;
-  });
+function ask(read: () => Promise<string>) {
+  const answer = queue.then(() => progress.prompt(read));
   queue = answer.then(
     () => {},
     () => {},
   );
   return answer;
+}
+
+export function askRetry(label: string) {
+  return ask(async () => {
+    const result = await prompt.get<{ value: string }>([
+      {
+        name: "value",
+        description: chalk.cyan.bold("❯") + "  Retry " + label + "? [y/n]",
+        required: true,
+      },
+    ]);
+    return result.value;
+  });
+}
+
+export function askPassword(
+  context: string,
+  label: string,
+  nonInteractive: boolean,
+) {
+  const { stdin, stdout } = process;
+  if (nonInteractive || !stdin.isTTY || !stdout.isTTY)
+    throw new Error(context + " " + label + " requires interactive input");
+  const title = label.replace(/^\[sudo\]\s+password/i, "Sudo password");
+  return ask(async () => {
+    const raw = stdin.isRaw;
+    const paused = !stdin.readableFlowing;
+    const chars: string[] = [];
+    emitKeypressEvents(stdin);
+    stdin.setRawMode(true);
+    try {
+      stdout.write(
+        `  ${chalk.cyan.bold("❯")}  ${chalk.bold(context)}${chalk.dim("  ›  ")}${title}: `,
+      );
+      stdin.resume();
+      for await (const [text, key] of on(stdin, "keypress")) {
+        if (key.ctrl && (key.name === "c" || key.name === "d")) break;
+        if (key.name === "return" || key.name === "enter") {
+          if (chars.length) return chars.join("");
+          stdout.write("\x07");
+        } else if (key.ctrl && key.name === "u") {
+          stdout.write("\b \b".repeat(chars.length));
+          chars.length = 0;
+        } else if (key.name === "backspace" || key.name === "delete") {
+          if (chars.pop()) stdout.write("\b \b");
+        } else if (
+          text &&
+          !key.ctrl &&
+          !key.meta &&
+          !/[\x00-\x1f\x7f]/.test(text)
+        ) {
+          chars.push(...text);
+          stdout.write("*".repeat([...text].length));
+        }
+      }
+      throw new Error("Password entry cancelled");
+    } finally {
+      chars.length = 0;
+      stdin.setRawMode(raw);
+      if (paused) stdin.pause();
+      stdout.write("\n");
+    }
+  });
 }
 
 function read(file: string, field: string) {
@@ -37,7 +94,7 @@ function read(file: string, field: string) {
   }
 }
 
-export function prepare({ server: s, name, tasks }: Plan) {
+export function prepare({ server: s, name }: Plan) {
   const credentials = s.credentialsFile ?? ".env";
   const env =
     s.credentialsFile || existsSync(credentials)
@@ -60,9 +117,6 @@ export function prepare({ server: s, name, tasks }: Plan) {
   for (const key of Object.keys(variables))
     if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(key))
       throw new Error(name + ".envfile: invalid variable name");
-  const sudoPassword = tasks.some((t) => t.askpass)
-    ? resolve("sudoPassword", s.sudoPassword)
-    : undefined;
   const auth: ConnectConfig = {};
   if (!s.local) {
     auth.host = resolve("host", s.host);
@@ -89,6 +143,6 @@ export function prepare({ server: s, name, tasks }: Plan) {
         );
     }
   }
-  return { auth, variables, sudoPassword };
+  return { auth, variables };
 }
 export type Settings = ReturnType<typeof prepare>;

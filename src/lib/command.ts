@@ -1,13 +1,19 @@
 import { randomUUID } from "node:crypto";
 import type { Readable, Writable } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { StringDecoder } from "node:string_decoder";
 import { deployCommand, deploySteps } from "../scripts/index.js";
 import type { CommandEvents, Plan, Result } from "../types.js";
 import type { Task } from "../parsers/parse.config.js";
-import { ask, type Settings } from "./get.input.js";
+import { askPassword, type Settings } from "./get.input.js";
 
 function quote(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+// Keep environment uploads off pseudo-terminals, which can echo or truncate input.
+export function needsTerminal(task: Task, settings: Settings) {
+  return !!task.askpass && !Object.keys(settings.variables).length;
 }
 
 function command(plan: Plan, task: Task, settings: Settings) {
@@ -37,21 +43,26 @@ function command(plan: Plan, task: Task, settings: Settings) {
       "export " + key + '="${' + key + '%.}"',
     );
   }
-  const marker =
-    task.askpass && /^\s*sudo\s+/.test(task.cmd)
-      ? "nyati-" + randomUUID() + ":"
-      : undefined;
-  let cmd = marker
-    ? task.cmd.replace(/^\s*sudo\s+/, "sudo -S -p " + quote(marker) + " ")
-    : task.cmd;
-  // Only instrument known commands. Never parse or print arbitrary shell text.
   const boundary =
-    cmd === deployCommand ? "\x1e" + randomUUID() + "\x1f" : undefined;
+    task.cmd === deployCommand ? "\x1e" + randomUUID() + "\x1f" : undefined;
+  const sudo = /^\s*sudo\s+/;
+  function withPrompt(cmd: string) {
+    if (!task.askpass || (!plan.server.local && needsTerminal(task, settings)))
+      return cmd;
+    return cmd.replace(sudo, "sudo -S ");
+  }
+
+  let cmd = withPrompt(task.cmd);
   if (boundary) {
-    // Use one stream for output and boundaries so labels precede their output.
+    // Keep Git off the input channel reserved for sudo. Only rewrite known steps.
     const signal = "printf %s " + quote(boundary) + " >&2";
     cmd = deploySteps
-      .map((step) => signal + " && " + step + " >&2")
+      .map((step) => {
+        const command = sudo.test(step)
+          ? withPrompt(step)
+          : step + " </dev/null";
+        return signal + " && " + command + " >&2";
+      })
       .join(" && ");
   }
   // A setup failure must never satisfy a task's expected nonzero exit code.
@@ -64,7 +75,6 @@ function command(plan: Plan, task: Task, settings: Settings) {
   return {
     script: setup + "(\n" + cmd + "\n)",
     input,
-    marker,
     boundary,
   };
 }
@@ -108,7 +118,7 @@ export function execute(
   ) => void,
   cancel: () => void,
 ): Promise<Result> {
-  const { script, input, marker, boundary } = command(plan, task, settings);
+  const { script, input, boundary } = command(plan, task, settings);
   return new Promise((resolve) => {
     let channel: Channel | undefined;
     let done = false,
@@ -151,67 +161,94 @@ export function execute(
       channel = ch;
       for (const stream of [ch.stdin, ch.stdout, ch.stderr])
         stream.on("error", () => fail("command stream failed"));
-      ch.onClose((code) => {
-        if (tail.length) append(tail);
-        if (pending && !sent) append(Buffer.from(pending));
-        finish(code);
-      });
-      ch.stdout.on("data", (data: Buffer) => append(data, stdout));
-      let pending = "",
-        sent = false;
-      // SSH can split or coalesce step boundaries across stderr packets.
+      let asking = false;
       let step = 0;
       const separator = boundary && Buffer.from(boundary);
       let tail: Buffer = Buffer.alloc(0);
-      ch.stderr.on("data", async (data: Buffer) => {
-        if (done) return;
-        if (separator) {
-          let chunk = Buffer.concat([tail, data]);
-          let index;
-          while ((index = chunk.indexOf(separator)) >= 0) {
-            append(chunk.subarray(0, index));
-            stderr?.();
-            events.step(deploySteps[step++]);
-            chunk = chunk.subarray(index + separator.length);
-          }
-          const last = chunk.lastIndexOf(separator[0]);
-          const partial =
-            last >= 0 &&
-            separator
-              .subarray(0, chunk.length - last)
-              .equals(chunk.subarray(last));
-          tail = partial ? chunk.subarray(last) : Buffer.alloc(0);
-          append(partial ? chunk.subarray(0, last) : chunk);
-          return;
-        }
-        if (!marker || sent) {
-          append(data);
-          return;
-        }
-        pending += data.toString();
-        const lineStart = pending.lastIndexOf("\n") + 1;
-        if (lineStart) {
-          append(Buffer.from(pending.slice(0, lineStart)));
-          pending = pending.slice(lineStart);
-        }
-        if (!marker.startsWith(pending)) {
-          append(Buffer.from(pending));
-          pending = "";
-          return;
-        }
-        if (pending !== marker) return;
-        sent = true;
+
+      async function handlePrompt(prompt: string) {
+        if (asking) return;
+        asking = true;
         try {
-          const password =
-            settings.sudoPassword ??
-            (await ask(plan.name + " sudo password", nonInteractive));
-          if (!done) ch.stdin.end(password + "\n");
+          const password = await askPassword(
+            plan.name + "/" + task.name,
+            prompt,
+            nonInteractive,
+          );
+          if (!done) ch.stdin.write(password + "\n");
         } catch {
-          fail("sudo password required; configure sudoPassword");
+          fail("Password required. Run interactively to enter it.");
+        } finally {
+          asking = false;
         }
+      }
+
+      // A prompt can arrive across packets and normally has no trailing newline.
+      function reader(writer: typeof stdout) {
+        let pending = "";
+        function flush() {
+          if (pending) append(Buffer.from(pending), writer);
+          pending = "";
+        }
+        function receive(data: Buffer) {
+          if (!data.length || done) return;
+          if (!task.askpass) {
+            append(data, writer);
+            return;
+          }
+          pending += data.toString();
+          const start =
+            Math.max(pending.lastIndexOf("\n"), pending.lastIndexOf("\r")) + 1;
+          if (start) {
+            append(Buffer.from(pending.slice(0, start)), writer);
+            pending = pending.slice(start);
+          }
+          const prompt = stripVTControlCharacters(pending).trim();
+          const requested =
+            /^(?:\[sudo\]\s+)?password(?: for [^\r\n]{1,200})?:$/i.test(prompt);
+          if (requested) {
+            pending = "";
+            void handlePrompt(prompt.replace(/:$/, ""));
+          } else if (pending.length > 512) flush();
+        }
+        return { receive, flush };
+      }
+      const out = reader(stdout);
+      const err = reader(stderr);
+      ch.onClose((code) => {
+        if (tail.length) append(tail);
+        out.flush();
+        err.flush();
+        finish(code);
+      });
+      const pty = !plan.server.local && needsTerminal(task, settings);
+      const { receive, flush } = pty ? out : err;
+      if (pty) ch.stderr.on("data", err.receive);
+      else ch.stdout.on("data", out.receive);
+      // A single SSH packet can contain both a step boundary and a sudo prompt.
+      (pty ? ch.stdout : ch.stderr).on("data", (data: Buffer) => {
+        if (done) return;
+        if (!separator) return receive(data);
+        let chunk = Buffer.concat([tail, data]);
+        let index;
+        while ((index = chunk.indexOf(separator)) >= 0) {
+          receive(chunk.subarray(0, index));
+          flush();
+          (pty ? stdout : stderr)?.();
+          events.step(deploySteps[step++]);
+          chunk = chunk.subarray(index + separator.length);
+        }
+        const last = chunk.lastIndexOf(separator[0]);
+        const partial =
+          last >= 0 &&
+          separator
+            .subarray(0, chunk.length - last)
+            .equals(chunk.subarray(last));
+        tail = partial ? chunk.subarray(last) : Buffer.alloc(0);
+        receive(partial ? chunk.subarray(0, last) : chunk);
       });
       if (input) ch.stdin.write(input);
-      if (!marker) ch.stdin.end();
+      if (!task.askpass) ch.stdin.end();
     }
     try {
       start(script, ready, fail);

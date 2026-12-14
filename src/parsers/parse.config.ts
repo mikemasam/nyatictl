@@ -19,7 +19,6 @@ const server = z
     privateKey: text.optional(),
     passphrase: z.string().optional(),
     agent: z.union([z.boolean(), text]).optional(),
-    sudoPassword: z.string().optional(),
     credentialsFile: text.optional(),
     envpath: text.optional(),
     envfile: text.optional(),
