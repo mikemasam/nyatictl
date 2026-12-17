@@ -1,19 +1,19 @@
 import { progress } from "./progress.js";
-import { Client as SSH } from "ssh2";
+import { Client as SSH, type ConnectConfig } from "ssh2";
 import type { Client, CommandEvents, Plan } from "../types.js";
 import type { Task } from "../parsers/parse.config.js";
-import { askPassword, type Settings } from "./get.input.js";
-import { execute, needsTerminal } from "./command.js";
+import { askPassword } from "./get.input.js";
+import { execute } from "./command.js";
 
 export default class SshClient implements Client {
   private client = new SSH();
   constructor(
     private plan: Plan,
-    private settings: Settings,
+    private auth: ConnectConfig,
     private nonInteractive: boolean,
   ) {}
   async connect() {
-    const auth = this.settings.auth;
+    const auth = this.auth;
     if (!auth.agent && !auth.password && !auth.privateKey)
       auth.password = await askPassword(
         this.plan.name,
@@ -51,13 +51,10 @@ export default class SshClient implements Client {
     return execute(
       this.plan,
       task,
-      this.settings,
       this.nonInteractive,
       events,
       (script, ready, fail) => {
-        const pty = needsTerminal(task, this.settings)
-          ? { modes: { ECHO: 0 as const } }
-          : false;
+        const pty = task.askpass ? { modes: { ECHO: 0 as const } } : false;
         this.client.exec(script, { pty }, (err, stream) => {
           if (err) return fail("SSH command failed");
           ready({

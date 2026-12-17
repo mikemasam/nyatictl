@@ -1,13 +1,11 @@
 import { spawn } from "node:child_process";
 import type { Client, CommandEvents, Plan } from "../types.js";
 import type { Task } from "../parsers/parse.config.js";
-import type { Settings } from "./get.input.js";
 import { execute } from "./command.js";
 
 export default class LocalClient implements Client {
   constructor(
     private plan: Plan,
-    private settings: Settings,
     private nonInteractive: boolean,
   ) {}
   async connect() {}
@@ -16,7 +14,6 @@ export default class LocalClient implements Client {
     return execute(
       this.plan,
       task,
-      this.settings,
       this.nonInteractive,
       events,
       (script, ready, fail) => {

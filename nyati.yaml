@@ -11,7 +11,7 @@ hosts:
     port: 22
     privateKey: "#env:TEST_PRIVATE_KEY"
     passphrase: "#env:PASSPHRASE_KEY"
-    credentialsFile: .env
+    envfile: .env
     debug: false
     output: true
   production:
@@ -21,7 +21,7 @@ hosts:
     password: "#env:PROD_PASSWORD"
     privateKey: "#env:PROD_KEY_PATH"
     passphrase: "#env?:PROD_PASSPHRASE"
-    credentialsFile: .env
+    envfile: .env
     debug: false
     output: false
   staging:
@@ -29,7 +29,7 @@ hosts:
     username: developer
     privateKey: "/home/user/.ssh/staging_id_rsa"
     passphrase: "#env?:STAGING_PASSPHRASE"
-    credentialsFile: .staging.env
+    envfile: .staging.env
 tasks:
   - name: basic_task
     cmd: echo "Hello World"

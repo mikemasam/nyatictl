@@ -37,10 +37,12 @@ export default function clientsManager(
   nonInteractive: boolean,
 ) {
   const clients = plan.map((item) => {
-    const Transport = item.server.local ? LocalClient : SshClient;
+    const auth = prepare(item);
     return {
       ...item,
-      client: new Transport(item, prepare(item), nonInteractive),
+      client: item.server.local
+        ? new LocalClient(item, nonInteractive)
+        : new SshClient(item, auth, nonInteractive),
     };
   });
   return {

@@ -162,9 +162,9 @@ tasks:
 
 Use `"#env:PASS"` to require `NYATI_PASS`. Use `"#env?:PASS"` to leave a missing or empty value unset. Quote these strings because YAML treats an unquoted # as a comment. An existing `NYATI_` prefix is preserved.
 
-The process environment takes precedence over the host's local `credentialsFile`, which defaults to an optional `.env` in the current working directory. An explicitly configured file must exist. References work for SSH host, username, password, private key path, passphrase, and agent socket.
+The process environment takes precedence over local dotenv values. References work for the SSH host, username, password, private key path, passphrase, and agent socket.
 
-**Migration warning** — Move local credential settings from `envfile` to `credentialsFile` before deploying. Remove old local directory settings from `envpath`. Every variable in `envfile` is now sent to the target. Keep login credentials out of this file.
+`envpath` selects a directory on the machine running nyatictl. Relative directories resolve from the current working directory. `envfile` selects a filename and defaults to `.env`. If you omit both, nyatictl reads `./.env` when available. Setting either option makes the selected file required.
 
 ## Host Options
 
@@ -178,9 +178,8 @@ hosts:
     privateKey: ~/.ssh/id_rsa    # Path to SSH key
     passphrase: "#env?:KEY_PASS" # Key passphrase
     # agent: true                # Force SSH agent authentication
-    credentialsFile: .env        # Read login values locally
-    envpath: /etc/myapp/env      # Source on target
-    envfile: .env.deploy         # Send application variables to target
+    envpath: ./config            # Local directory
+    envfile: .env.deploy         # Local filename
     output: true                 # Always show output
 ```
 
@@ -238,7 +237,7 @@ tasks:
     lib: 1                       # Library task (run with --task)
 ```
 
-Flags accept both booleans and 1 or 0. Set `askpass: true` on trusted tasks that need interactive password input. SSH tasks request a terminal so commands can prompt normally. Local tasks and tasks with an `envfile` use stdin for a leading `sudo` command. Enter a password only when you expect a prompt from the displayed host and task.
+Flags accept both booleans and 1 or 0. Set `askpass: true` on trusted tasks that need interactive password input. SSH tasks request a terminal so commands can prompt normally. Local tasks use stdin for a leading `sudo` command. Enter a password only when you expect a prompt from the displayed host and task.
 
 Set top-level `timeout` in milliseconds to change the five-minute default. A task can override it. On timeout nyatictl kills the local process group or requests termination over SSH and closes the channel. Remote processes may survive if the server ignores the signal.
 
@@ -409,7 +408,7 @@ tasks:
 
 ### 7. Environment File Loading
 
-Load environment variables from remote or local files:
+Load production credentials from a local dotenv file.
 
 ```yaml
 version: "1.0"
@@ -419,15 +418,15 @@ hosts:
     host: server.com
     username: admin
     password: "#env:PASS"
-    envpath: /etc/myapp/env      # Source on remote before exec
-    envfile: .env.production     # Send local application variables
+    envpath: ./config
+    envfile: .env.production
 tasks:
   - name: run
     cmd: npm start
     expect: 0
 ```
 
-nyatictl changes to the working directory, sources the trusted shell file at `envpath` on the target, then applies values parsed from the local dotenv file at `envfile`. The latter wins for overlapping names. Values travel over stdin and require `base64 -d` on the target. No copy of the file is saved there.
+This reads `./config/.env.production` locally to resolve `#env:PASS`. The file stays on your machine. nyatictl does not source it on the server or export its contents into task commands.
 
 ## How It Works
 

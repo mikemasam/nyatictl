@@ -5,6 +5,7 @@ import { on } from "node:events";
 import { emitKeypressEvents } from "node:readline";
 import dotenv from "dotenv";
 import { readFileSync, existsSync } from "node:fs";
+import { resolve as resolvePath } from "node:path";
 import { homedir } from "node:os";
 import type { ConnectConfig } from "ssh2";
 import type { Plan } from "../types.js";
@@ -95,10 +96,11 @@ function read(file: string, field: string) {
 }
 
 export function prepare({ server: s, name }: Plan) {
-  const credentials = s.credentialsFile ?? ".env";
+  const directory = (s.envpath ?? ".").replace(/^~\//, homedir() + "/");
+  const file = resolvePath(directory, s.envfile ?? ".env");
   const env =
-    s.credentialsFile || existsSync(credentials)
-      ? dotenv.parse(read(credentials, name + ".credentialsFile"))
+    s.envpath || s.envfile || existsSync(file)
+      ? dotenv.parse(read(file, name + ".envfile"))
       : {};
   function resolve(field: string, value?: string) {
     if (!value?.startsWith("#env")) return value;
@@ -111,12 +113,6 @@ export function prepare({ server: s, name }: Plan) {
       throw new Error(name + "." + field + ": missing " + key);
     return result || undefined;
   }
-  const variables = s.envfile
-    ? dotenv.parse(read(s.envfile, name + ".envfile"))
-    : {};
-  for (const key of Object.keys(variables))
-    if (!/^[a-zA-Z_][a-zA-Z_0-9]*$/.test(key))
-      throw new Error(name + ".envfile: invalid variable name");
   const auth: ConnectConfig = {};
   if (!s.local) {
     auth.host = resolve("host", s.host);
@@ -143,6 +139,5 @@ export function prepare({ server: s, name }: Plan) {
         );
     }
   }
-  return { auth, variables };
+  return auth;
 }
-export type Settings = ReturnType<typeof prepare>;

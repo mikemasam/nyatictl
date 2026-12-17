@@ -5,50 +5,18 @@ import { StringDecoder } from "node:string_decoder";
 import { deployCommand, deploySteps } from "../scripts/index.js";
 import type { CommandEvents, Plan, Result } from "../types.js";
 import type { Task } from "../parsers/parse.config.js";
-import { askPassword, type Settings } from "./get.input.js";
+import { askPassword } from "./get.input.js";
 
 function quote(value: string) {
   return "'" + value.replaceAll("'", "'\\''") + "'";
 }
 
-// Keep environment uploads off pseudo-terminals, which can echo or truncate input.
-export function needsTerminal(task: Task, settings: Settings) {
-  return !!task.askpass && !Object.keys(settings.variables).length;
-}
-
-function command(plan: Plan, task: Task, settings: Settings) {
-  const steps: string[] = [];
-  if (task.dir) steps.push("cd " + quote(task.dir));
-  if (plan.server.envpath) {
-    const path = plan.server.envpath;
-    const file = quote(path.startsWith("/") ? path : "./" + path);
-    steps.push(
-      "(test -f " +
-        file +
-        " && test -r " +
-        file +
-        " || { echo 'Cannot read envpath' >&2; false; })",
-      "set -a",
-      ". " + file,
-      "set +a",
-    );
-  }
-  // Send deployment values through stdin, never in the command line.
-  let input = "";
-  for (const [key, value] of Object.entries(settings.variables)) {
-    input += Buffer.from(value).toString("base64") + "\n";
-    steps.push(
-      "IFS= read -r __nyati_value",
-      key + '=$(printf %s "$__nyati_value" | base64 -d && printf .)',
-      "export " + key + '="${' + key + '%.}"',
-    );
-  }
+function command(plan: Plan, task: Task) {
   const boundary =
     task.cmd === deployCommand ? "\x1e" + randomUUID() + "\x1f" : undefined;
   const sudo = /^\s*sudo\s+/;
   function withPrompt(cmd: string) {
-    if (!task.askpass || (!plan.server.local && needsTerminal(task, settings)))
-      return cmd;
+    if (!task.askpass || !plan.server.local) return cmd;
     return cmd.replace(sudo, "sudo -S ");
   }
 
@@ -66,15 +34,15 @@ function command(plan: Plan, task: Task, settings: Settings) {
       .join(" && ");
   }
   // A setup failure must never satisfy a task's expected nonzero exit code.
-  const setup = steps.length
-    ? steps.join(" && ") +
+  const setup = task.dir
+    ? "cd " +
+      quote(task.dir) +
       " || exit " +
       (task.expect === 255 ? 254 : 255) +
       "\n"
     : "";
   return {
     script: setup + "(\n" + cmd + "\n)",
-    input,
     boundary,
   };
 }
@@ -108,7 +76,6 @@ function lineWriter(write: (line: string) => void) {
 export function execute(
   plan: Plan,
   task: Task,
-  settings: Settings,
   nonInteractive: boolean,
   events: CommandEvents,
   start: (
@@ -118,7 +85,7 @@ export function execute(
   ) => void,
   cancel: () => void,
 ): Promise<Result> {
-  const { script, input, boundary } = command(plan, task, settings);
+  const { script, boundary } = command(plan, task);
   return new Promise((resolve) => {
     let channel: Channel | undefined;
     let done = false,
@@ -221,7 +188,7 @@ export function execute(
         err.flush();
         finish(code);
       });
-      const pty = !plan.server.local && needsTerminal(task, settings);
+      const pty = !plan.server.local && task.askpass;
       const { receive, flush } = pty ? out : err;
       if (pty) ch.stderr.on("data", err.receive);
       else ch.stdout.on("data", out.receive);
@@ -247,7 +214,6 @@ export function execute(
         tail = partial ? chunk.subarray(last) : Buffer.alloc(0);
         receive(partial ? chunk.subarray(0, last) : chunk);
       });
-      if (input) ch.stdin.write(input);
       if (!task.askpass) ch.stdin.end();
     }
     try {
